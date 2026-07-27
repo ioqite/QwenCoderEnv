@@ -394,7 +394,7 @@ bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg,
     
     // 移除空格与判断 | 前缀
     String cleanExpr;
-    for (char c : expression) {
+    for (size_t _i = 0; _i < expression.length(); _i++) { char c = expression[_i];
         if (!isspace(c)) {
             if (c == '|' && cleanExpr.length() == 0) { isMultiBase = true; continue; }
             cleanExpr += c;
@@ -430,8 +430,8 @@ bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg,
             long intVal = lround(finalVal.d_val);
             unsigned long uVal = (intVal < 0) ? (unsigned long)(-intVal) : (unsigned long)intVal;
             String sign = (intVal < 0) ? "-" : "";
-            String hexStr = String(uVal, HEX); hexStr.toUpperCase();
-            outStr = sign + String(intVal) + " " + sign + "0x" + hexStr + " " + sign + "0b" + String(uVal, BIN) + " " + sign + "0o" + String(uVal, OCT);
+            String hexStr = String::fromHex(uVal); hexStr.toUpperCase();
+            outStr = sign + String(intVal) + " " + sign + "0x" + hexStr + " " + sign + "0b" + String::fromBin(uVal) + " " + sign + "0o" + String::fromOct(uVal);
         }
     } else {
         if (finalVal.type == VT_MPI) {
@@ -507,7 +507,7 @@ bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg,
     
 //     // 1. 预处理：移除所有空格
 //     String expr;
-//     for (char c : expression) {
+//     for (size_t _i = 0; _i < expression.length(); _i++) { char c = expression[_i];
 //         if (!isspace(c)) {
 //             expr += c;
 //         }
