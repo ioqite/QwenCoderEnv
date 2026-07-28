@@ -213,9 +213,31 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
             return false;
         }
 
-        // 【优化：纯小数0省略支持 (.5 -> 0.5)】
+        // 【优化：纯小数0省略支持 (.5 -> 0.5) + 多进制前缀 0x/0b/0o】
         if (isdigit(currentChar) || currentChar == '.') {
             String numStr;
+            // 检测 0x / 0b / 0o 前缀（首字符为 '0' 且下一个是 x/b/o）
+            if (currentChar == '0' && i + 1 < expr.length()) {
+                char nx = expr[i + 1];
+                if (nx == 'x' || nx == 'X' || nx == 'b' || nx == 'B' || nx == 'o' || nx == 'O') {
+                    int radix = (nx == 'x' || nx == 'X') ? 16 : ((nx == 'b' || nx == 'B') ? 2 : 8);
+                    numStr += '0'; numStr += nx; i += 2;
+                    String digits;
+                    while (i < expr.length()) {
+                        char c = expr[i];
+                        if (radix == 16 && ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) { digits += c; i++; }
+                        else if (radix == 2 && (c == '0' || c == '1')) { digits += c; i++; }
+                        else if (radix == 8 && (c >= '0' && c <= '7')) { digits += c; i++; }
+                        else break;
+                    }
+                    if (digits.length() == 0) { errMsg += "错误: 进制前缀后无有效数字\n"; return false; }
+                    // 解析为 mbedtls_mpi，再判断是否需要降为 double
+                    CalcValue v; v.type = VT_MPI; v.d_val = 0;
+                    mbedtls_mpi_read_string(&v.mpi_val, radix, digits.c_str());
+                    values.push(v);
+                    continue;
+                }
+            }
             while (i < expr.length() && (isdigit(expr[i]) || expr[i] == '.')) { numStr += expr[i]; i++; }
             if (numStr.startsWith(".")) numStr = "0" + numStr; // 纯小数前置补0
             
@@ -231,6 +253,8 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
         else if (isalpha(currentChar) || currentChar == '_') { // 支持 log_ 中的下划线
             String funcName;
             while (i < expr.length() && (isalpha(expr[i]) || expr[i] == '_')) { funcName += expr[i]; i++; }
+            // 允许函数名尾部跟数字 (如 log2, log10)；首字符必须为字母/下划线
+            while (i < expr.length() && isdigit(expr[i])) { funcName += expr[i]; i++; }
             funcName.toLowerCase();
             while (i < expr.length() && isspace(expr[i])) i++;
             if (i >= expr.length() || expr[i] != '(') { errMsg += "错误: 函数缺少括号\n"; return false; }
@@ -310,7 +334,7 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
             continue;
         }
         
-        else if (currentChar == '(') { operators.push(String(1, currentChar)); }
+        else if (currentChar == '(') { operators.push(String(currentChar)); }
         else if (currentChar == ')') {
             while (!operators.empty() && operators.top() != "(") {
                 String op = operators.top(); operators.pop();
@@ -335,7 +359,7 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
                 (i == 0 || expr[i-1] == '(' || (expr[i-1] != ')' && !isdigit(expr[i-1]) && expr[i-1] != '.' && expr[i-1] != '_'))) {
                 operators.push(currentChar == '-' ? "#" : "@");
             } else {
-                String curOp = String(1, currentChar);
+                String curOp = String(currentChar);
                 while (!operators.empty() && operators.top() != "(") {
                     String topOp = operators.top();
                     int topPrec = (topOp == "#" || topOp == "@") ? 4 : (topOp == "^" ? 3 : (topOp == "*" || topOp == "/" ? 2 : 1));
@@ -358,7 +382,7 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
                 operators.push(curOp);
             }
         } else if (!isspace(currentChar)) {
-            errMsg += "错误: 无效字符 '" + String(1, currentChar) + "'\n"; return false;
+            errMsg += "错误: 无效字符 '" + String(currentChar) + "'\n"; return false;
         }
         i++;
     }
@@ -391,6 +415,12 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
 bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg, String& outStr) {
     String expression = input;
     bool isMultiBase = false;
+    
+    // 【新增：自动截取等号前的算式】
+    int eqPos = expression.indexOf('=');
+    if (eqPos != -1) {
+        expression = expression.substring(0, eqPos);
+    }
     
     // 移除空格与判断 | 前缀
     String cleanExpr;
