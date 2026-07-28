@@ -438,3 +438,8 @@ void loop() {
     vTaskDelete(nullptr);
 }
 
+int main() {
+    setup();
+    return 0;
+}
+

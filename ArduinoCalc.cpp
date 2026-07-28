@@ -392,6 +392,12 @@ bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg,
     String expression = input;
     bool isMultiBase = false;
     
+    // 1. 先处理等号截取：取等号前的部分
+    int eqPos = expression.indexOf('=');
+    if (eqPos != -1) {
+        expression = expression.substring(0, eqPos);
+    }
+
     // 移除空格与判断 | 前缀
     String cleanExpr;
     for (char c : expression) {
