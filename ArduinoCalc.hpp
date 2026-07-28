@@ -62,8 +62,8 @@ private:
     // 全新重构的底层纯值计算引擎 (支撑大数穿透)
     bool evaluateExpression(const String& expr, CalcValue& result, String& errMsg);
     
-    bool applyBinaryOp(CalcValue a, CalcValue b, const String& op, CalcValue& result, String& errMsg);
-    bool applyUnaryOp(CalcValue a, const String& op, CalcValue& result, String& errMsg);
+    bool applyBinaryOp(const CalcValue& a, const CalcValue& b, const String& op, CalcValue& result, String& errMsg);
+    bool applyUnaryOp(const CalcValue& a, const String& op, CalcValue& result, String& errMsg);
 
     // 双参数安全拆解 (用于 log_(n, base))
     bool evaluate2Args(const String& argStr, double& v1, double& v2, String& errMsg);

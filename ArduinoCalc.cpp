@@ -12,6 +12,10 @@ CalcValue::CalcValue(const CalcValue& other) : type(other.type), d_val(other.d_v
 }
 CalcValue& CalcValue::operator=(const CalcValue& other) {
     if (this != &other) {
+        // 防御性：先释放自身 mpi 缓冲，再重新 init+copy
+        // 避免 ESP32 真机上 mbedtls_mpi_copy 在 dst 非空时的潜在内存问题
+        mbedtls_mpi_free(&mpi_val);
+        mbedtls_mpi_init(&mpi_val);
         type = other.type;
         d_val = other.d_val;
         mbedtls_mpi_copy(&mpi_val, &other.mpi_val);
@@ -23,7 +27,12 @@ CalcValue::~CalcValue() { mbedtls_mpi_free(&mpi_val); }
 CalcValue CalcValue::fromDouble(double d) { CalcValue v; v.type = VT_DOUBLE; v.d_val = d; return v; }
 CalcValue CalcValue::fromMpiStr(const String& s) {
     CalcValue v; v.type = VT_MPI; v.d_val = 0;
-    mbedtls_mpi_read_string(&v.mpi_val, 10, s.c_str());
+    int ret = mbedtls_mpi_read_string(&v.mpi_val, 10, s.c_str());
+    if (ret != 0) {
+        // 解析失败，降级为 double
+        v.type = VT_DOUBLE;
+        v.d_val = s.toDouble();
+    }
     return v;
 }
 
@@ -32,7 +41,12 @@ bool CalcValue::promoteToMpi() {
     if (d_val != floor(d_val) || isinf(d_val) || isnan(d_val)) return false;
     type = VT_MPI;
     char buf[32]; snprintf(buf, sizeof(buf), "%.0f", d_val);
-    mbedtls_mpi_read_string(&mpi_val, 10, buf);
+    int ret = mbedtls_mpi_read_string(&mpi_val, 10, buf);
+    if (ret != 0) {
+        // 解析失败，回退为 double
+        type = VT_DOUBLE;
+        return false;
+    }
     return true;
 }
 
@@ -40,6 +54,7 @@ bool CalcValue::promoteToMpi() {
 double CalcValue::toDouble() const {
     if (type == VT_DOUBLE) return d_val;
     String s = mpiToString(&mpi_val, 10);
+    if (s.length() == 0) return 0.0; // mpiToString 失败时返回 0
     return s.toDouble(); // 超出范围返回 Infinity，属于预期行为
 }
 
@@ -47,16 +62,31 @@ double CalcValue::toDouble() const {
 String CalcValue::mpiToString(const mbedtls_mpi* X, int radix) {
     if (mbedtls_mpi_cmp_int(X, 0) == 0) return "0";
     size_t bits = mbedtls_mpi_bitlen(X);
+    // 真机 mbedtls 的 mbedtls_mpi_write_string 实际需要更大缓冲
+    // 保守估算：每位最坏情况占用 1 字节（10进制：bits*0.30103，但留余量）
+    // +16 是 sign + null + mbedtls 内部余量
     size_t buf_size;
-    if (radix == 2)  buf_size = bits + 4;
-    else if (radix == 8)  buf_size = bits / 3 + 4;
-    else if (radix == 16) buf_size = bits / 4 + 4;
-    else buf_size = bits * 0.31 + 4; // 10进制
-    
+    if (radix == 2)       buf_size = bits + 16;
+    else if (radix == 8)  buf_size = bits / 3 + 16;
+    else if (radix == 16) buf_size = bits / 4 + 16;
+    else                  buf_size = bits * 4 / 10 + 32; // 10进制，多留余量
+
     char* buf = (char*)malloc(buf_size);
     if (!buf) return "[OOM]";
+    buf[0] = '\0';  // 防止 mbedtls_mpi_write_string 失败时读到未初始化数据
     size_t olen = 0;
-    mbedtls_mpi_write_string(X, radix, buf, buf_size, &olen);
+    int ret = mbedtls_mpi_write_string(X, radix, buf, buf_size, &olen);
+    if (ret != 0 || olen == 0) {
+        // 失败时尝试更大缓冲重试一次
+        free(buf);
+        buf_size = buf_size * 2 + 32;
+        buf = (char*)malloc(buf_size);
+        if (!buf) return "[OOM]";
+        buf[0] = '\0';
+        olen = 0;
+        ret = mbedtls_mpi_write_string(X, radix, buf, buf_size, &olen);
+        if (ret != 0 || olen == 0) { free(buf); return "[ERR]"; }
+    }
     String res = String(buf);
     free(buf);
     return res;
@@ -67,24 +97,39 @@ String CalcValue::mpiToString(const mbedtls_mpi* X, int radix) {
 // 快速幂算法补充
 // ==========================================
 static int mbedtls_mpi_pow(mbedtls_mpi *X, const mbedtls_mpi *A, const mbedtls_mpi *E) {
-    if (mbedtls_mpi_cmp_int(E, 0) == 0) { mbedtls_mpi_lset(X, 1); return 0; }
-    if (mbedtls_mpi_cmp_int(E, 1) == 0) { mbedtls_mpi_copy(X, A); return 0; }
+    if (mbedtls_mpi_cmp_int(E, 0) == 0) {
+        // X = 1，先清空 X 防止真机上写入已非空 mpi 损坏
+        mbedtls_mpi_free(X); mbedtls_mpi_init(X);
+        mbedtls_mpi_lset(X, 1); return 0;
+    }
+    if (mbedtls_mpi_cmp_int(E, 1) == 0) {
+        mbedtls_mpi_free(X); mbedtls_mpi_init(X);
+        mbedtls_mpi_copy(X, A); return 0;
+    }
     mbedtls_mpi res, temp;
     mbedtls_mpi_init(&res); mbedtls_mpi_init(&temp);
     mbedtls_mpi_lset(&res, 1);
     size_t bits = mbedtls_mpi_bitlen(E);
+    int err = 0;
     for (size_t i = bits; i > 0; i--) {
-        if (mbedtls_mpi_mul_mpi(&temp, &res, &res) != 0) goto cleanup;
+        // temp = res * res
+        if (mbedtls_mpi_mul_mpi(&temp, &res, &res) != 0) { err = -1; break; }
+        // res = temp (用 free+init+copy 替代直接 copy，避免真机潜在问题)
+        mbedtls_mpi_free(&res); mbedtls_mpi_init(&res);
         mbedtls_mpi_copy(&res, &temp);
         if (mbedtls_mpi_get_bit(E, i - 1)) {
-            if (mbedtls_mpi_mul_mpi(&temp, &res, A) != 0) goto cleanup;
+            // temp = res * A
+            if (mbedtls_mpi_mul_mpi(&temp, &res, A) != 0) { err = -1; break; }
+            mbedtls_mpi_free(&res); mbedtls_mpi_init(&res);
             mbedtls_mpi_copy(&res, &temp);
         }
     }
-    mbedtls_mpi_copy(X, &res);
-cleanup:
+    if (err == 0) {
+        mbedtls_mpi_free(X); mbedtls_mpi_init(X);
+        mbedtls_mpi_copy(X, &res);
+    }
     mbedtls_mpi_free(&res); mbedtls_mpi_free(&temp);
-    return 0;
+    return err;
 }
 
 // ==========================================
@@ -134,52 +179,66 @@ bool ArduinoCalc::evaluate2Args(const String& argStr, double& v1, double& v2, St
     return true;
 }
 
-bool ArduinoCalc::applyBinaryOp(CalcValue a, CalcValue b, const String& op, CalcValue& result, String& errMsg) {
-    bool needMpi = (a.type == VT_MPI || b.type == VT_MPI);
-    if (!needMpi && op == "^" && fabs(a.d_val) >= 2 && fabs(b.d_val) >= 50) needMpi = true;
-    if (!needMpi && op == "*" && fabs(a.d_val) > 1e15 && fabs(b.d_val) > 1e15) needMpi = true;
+bool ArduinoCalc::applyBinaryOp(const CalcValue& aIn, const CalcValue& bIn, const String& op, CalcValue& result, String& errMsg) {
+    // 用引用避免无谓拷贝（ESP32 上 mbedtls_mpi 反复 init/copy/free 易引发堆问题）
+    bool needMpi = (aIn.type == VT_MPI || bIn.type == VT_MPI);
+    if (!needMpi && op == "^" && fabs(aIn.d_val) >= 2 && fabs(bIn.d_val) >= 50) needMpi = true;
+    if (!needMpi && op == "*" && fabs(aIn.d_val) > 1e15 && fabs(bIn.d_val) > 1e15) needMpi = true;
 
     if (needMpi) {
+        // 需要时可修改的本地副本
+        CalcValue a = aIn;
+        CalcValue b = bIn;
         if (!a.promoteToMpi()) { errMsg += "错误: 无法将含小数的 " + String(a.d_val) + " 与大数混合运算\n"; return false; }
         if (!b.promoteToMpi()) { errMsg += "错误: 无法将含小数的 " + String(b.d_val) + " 与大数混合运算\n"; return false; }
+        // result 先清空 mpi，防止真机上 mbedtls_mpi_xxx 写入已非空 mpi 时损坏
+        mbedtls_mpi_free(&result.mpi_val);
+        mbedtls_mpi_init(&result.mpi_val);
         result.type = VT_MPI;
-        if (op == "+") return mbedtls_mpi_add_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val) == 0;
-        if (op == "-") return mbedtls_mpi_sub_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val) == 0;
-        if (op == "*") return mbedtls_mpi_mul_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val) == 0;
+        if (op == "+") { int r = mbedtls_mpi_add_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val); if (r != 0) { errMsg += "错误: 大数加法失败\n"; return false; } return true; }
+        if (op == "-") { int r = mbedtls_mpi_sub_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val); if (r != 0) { errMsg += "错误: 大数减法失败\n"; return false; } return true; }
+        if (op == "*") { int r = mbedtls_mpi_mul_mpi(&result.mpi_val, &a.mpi_val, &b.mpi_val); if (r != 0) { errMsg += "错误: 大数乘法失败\n"; return false; } return true; }
         if (op == "/") {
             if (mbedtls_mpi_cmp_int(&b.mpi_val, 0) == 0) { errMsg += "错误: 除数不能为零\n"; return false; }
             mbedtls_mpi rem; mbedtls_mpi_init(&rem);
             int ret = mbedtls_mpi_div_mpi(&result.mpi_val, &rem, &a.mpi_val, &b.mpi_val);
-            mbedtls_mpi_free(&rem); return ret == 0;
+            mbedtls_mpi_free(&rem);
+            if (ret != 0) { errMsg += "错误: 大数除法失败\n"; return false; }
+            return true;
         }
-        if (op == "^") return mbedtls_mpi_pow(&result.mpi_val, &a.mpi_val, &b.mpi_val) == 0;
+        if (op == "^") { int r = mbedtls_mpi_pow(&result.mpi_val, &a.mpi_val, &b.mpi_val); if (r != 0) { errMsg += "错误: 大数幂失败\n"; return false; } return true; }
         errMsg += "错误: 大数不支持运算符 " + op + "\n"; return false;
     } 
     
     result.type = VT_DOUBLE;
-    if (op == "+") result.d_val = a.d_val + b.d_val;
-    else if (op == "-") result.d_val = a.d_val - b.d_val;
-    else if (op == "*") result.d_val = a.d_val * b.d_val;
+    if (op == "+") result.d_val = aIn.d_val + bIn.d_val;
+    else if (op == "-") result.d_val = aIn.d_val - bIn.d_val;
+    else if (op == "*") result.d_val = aIn.d_val * bIn.d_val;
     else if (op == "/") {
-        if (b.d_val == 0) { errMsg += "错误: 除数不能为零\n"; return false; }
-        result.d_val = a.d_val / b.d_val; 
+        if (bIn.d_val == 0) { errMsg += "错误: 除数不能为零\n"; return false; }
+        result.d_val = aIn.d_val / bIn.d_val; 
     }
     else if (op == "^") {
-        result.d_val = std::pow(a.d_val, b.d_val);
+        result.d_val = std::pow(aIn.d_val, bIn.d_val);
         if (isinf(result.d_val)) { errMsg += "警告: 浮点幂溢出，建议使用大整数\n"; return false; }
     }
     else { errMsg += "错误: 未知运算符 " + op + "\n"; return false; }
     return true;
 }
 
-bool ArduinoCalc::applyUnaryOp(CalcValue a, const String& op, CalcValue& result, String& errMsg) {
+bool ArduinoCalc::applyUnaryOp(const CalcValue& a, const String& op, CalcValue& result, String& errMsg) {
     result = a;
     if (op == "#") {
         if (result.type == VT_DOUBLE) result.d_val = -result.d_val;
         else {
+            // 0 - X = 取反
             mbedtls_mpi zero; mbedtls_mpi_init(&zero);
-            mbedtls_mpi_sub_mpi(&result.mpi_val, &zero, &result.mpi_val); // 0 - X = 取反
-            mbedtls_mpi_free(&zero);
+            mbedtls_mpi temp; mbedtls_mpi_init(&temp);
+            mbedtls_mpi_sub_mpi(&temp, &zero, &result.mpi_val);
+            mbedtls_mpi_free(&result.mpi_val);
+            mbedtls_mpi_init(&result.mpi_val);
+            mbedtls_mpi_copy(&result.mpi_val, &temp);
+            mbedtls_mpi_free(&zero); mbedtls_mpi_free(&temp);
         }
         return true;
     }
@@ -233,7 +292,12 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
                     if (digits.length() == 0) { errMsg += "错误: 进制前缀后无有效数字\n"; return false; }
                     // 解析为 mbedtls_mpi，再判断是否需要降为 double
                     CalcValue v; v.type = VT_MPI; v.d_val = 0;
-                    mbedtls_mpi_read_string(&v.mpi_val, radix, digits.c_str());
+                    int rret = mbedtls_mpi_read_string(&v.mpi_val, radix, digits.c_str());
+                    if (rret != 0) {
+                        // 解析失败，降级为 double
+                        v.type = VT_DOUBLE;
+                        v.d_val = (double)strtoull(digits.c_str(), nullptr, radix);
+                    }
                     values.push(v);
                     continue;
                 }
@@ -276,8 +340,12 @@ bool ArduinoCalc::evaluateExpression(const String& expr, CalcValue& result, Stri
                 if (res.type == VT_MPI) {
                     if (mbedtls_mpi_cmp_int(&res.mpi_val, 0) < 0) {
                         mbedtls_mpi zero; mbedtls_mpi_init(&zero);
-                        mbedtls_mpi_sub_mpi(&res.mpi_val, &zero, &res.mpi_val);
-                        mbedtls_mpi_free(&zero);
+                        mbedtls_mpi temp; mbedtls_mpi_init(&temp);
+                        mbedtls_mpi_sub_mpi(&temp, &zero, &res.mpi_val);
+                        mbedtls_mpi_free(&res.mpi_val);
+                        mbedtls_mpi_init(&res.mpi_val);
+                        mbedtls_mpi_copy(&res.mpi_val, &temp);
+                        mbedtls_mpi_free(&zero); mbedtls_mpi_free(&temp);
                     }
                 }
                 else res.d_val = fabs(res.d_val);
@@ -437,37 +505,62 @@ bool ArduinoCalc::calculate(const String& input, double& result, String& errMsg,
     result = finalVal.toDouble();
 
     if (isMultiBase) {
-        // 【优化：多进制大数输出的无限长度支持】
+        // 多进制输出：用 concat 增量构建，避免长链式 String + 临时对象在 ESP32 上引发内存损坏
         if (finalVal.type == VT_MPI) {
             mbedtls_mpi abs_val; mbedtls_mpi_init(&abs_val);
             mbedtls_mpi_copy(&abs_val, &finalVal.mpi_val);
 
             if (mbedtls_mpi_cmp_int(&abs_val, 0) < 0) {
                 mbedtls_mpi zero; mbedtls_mpi_init(&zero);
-                mbedtls_mpi_sub_mpi(&abs_val, &zero, &abs_val);
-                mbedtls_mpi_free(&zero);
+                mbedtls_mpi temp; mbedtls_mpi_init(&temp);
+                mbedtls_mpi_sub_mpi(&temp, &zero, &abs_val);
+                mbedtls_mpi_free(&abs_val); mbedtls_mpi_init(&abs_val);
+                mbedtls_mpi_copy(&abs_val, &temp);
+                mbedtls_mpi_free(&zero); mbedtls_mpi_free(&temp);
             } // 提取绝对值用于拼接
-            
+
             String s_dec = CalcValue::mpiToString(&abs_val, 10);
             String s_hex = CalcValue::mpiToString(&abs_val, 16); s_hex.toUpperCase();
             String s_bin = CalcValue::mpiToString(&abs_val, 2);
             String s_oct = CalcValue::mpiToString(&abs_val, 8);
             mbedtls_mpi_free(&abs_val);
-            
+
             String sign = (mbedtls_mpi_cmp_int(&finalVal.mpi_val, 0) < 0) ? "-" : "";
-            outStr = sign + s_dec + " " + sign + "0x" + s_hex + " " + sign + "0b" + s_bin + " " + sign + "0o" + s_oct;
+
+            // 安全构建：先清空，再 concat，避免 ESP32 String operator= + 链式 + 在堆碎片化时损坏
+            outStr = "";
+            outStr.concat(sign); outStr.concat(s_dec);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0x"); outStr.concat(s_hex);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0b"); outStr.concat(s_bin);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0o"); outStr.concat(s_oct);
         } else {
             long intVal = lround(finalVal.d_val);
             unsigned long uVal = (intVal < 0) ? (unsigned long)(-intVal) : (unsigned long)intVal;
             String sign = (intVal < 0) ? "-" : "";
+            String decStr = String((long)intVal);
             String hexStr = String(uVal, HEX); hexStr.toUpperCase();
-            outStr = sign + String(intVal) + " " + sign + "0x" + hexStr + " " + sign + "0b" + String(uVal, BIN) + " " + sign + "0o" + String(uVal, OCT);
+            String binStr = String(uVal, BIN);
+            String octStr = String(uVal, OCT);
+
+            outStr = "";
+            outStr.concat(sign); outStr.concat(decStr);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0x"); outStr.concat(hexStr);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0b"); outStr.concat(binStr);
+            outStr.concat(" ");
+            outStr.concat(sign); outStr.concat("0o"); outStr.concat(octStr);
         }
     } else {
         if (finalVal.type == VT_MPI) {
-            outStr = CalcValue::mpiToString(&finalVal.mpi_val, 10); // 纯十进制大数字符串输出
+            outStr = ""; // 先清空，防止 ESP32 SSO 缓冲残留
+            outStr.concat(CalcValue::mpiToString(&finalVal.mpi_val, 10));
         } else {
-            outStr = String(finalVal.d_val);
+            outStr = "";
+            outStr.concat(String(finalVal.d_val));
         }
     }
     
