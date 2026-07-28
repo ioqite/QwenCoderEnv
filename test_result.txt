@@ -1,0 +1,131 @@
+========================================
+======= ArduinoCalc 计算器库全面测试 ======
+========================================
+
+--- 基础算术运算测试 ---
+[FAIL] 加法: 1+2 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 减法: 5-3 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 乘法: 4*5 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 除法: 10/2 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 混合运算: 2+3*4 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 括号: (2+3)*4 - got: errMsg=错误: 未知运算符 错误: 格式不正确, outStr=
+
+--- 乘方运算测试 ---
+[FAIL] 乘方: 2^3 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 乘方优先级: 2^3+1 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 负指数: 2^-1 - got: errMsg=错误: 未知运算符 outStr=
+
+--- 括号测试 ---
+[FAIL] 嵌套括号: ((2+3)*4) - got: errMsg=错误: 格式不正确, outStr=
+[FAIL] 多层嵌套: (((1+2)*(3+4))) - got: errMsg=错误: 格式不正确错误: 格式不正确, outStr=
+
+--- 负数测试 ---
+[FAIL] 负数开头: -5+3 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 括号内负数: (-5)+3 - got: errMsg=错误: 未知运算符 错误: 格式不正确, outStr=
+[FAIL] 减去负数: 5-(-3) - got: errMsg=错误: 未知运算符 错误: 格式不正确错误: 未知运算符 outStr=
+
+--- 小数测试 ---
+[FAIL] 小数加法: 1.5+2.5 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 纯小数省略0: .5+.5 - got: errMsg=错误: 未知运算符 outStr=
+[FAIL] 小数乘法: 0.1*0.2 - got: errMsg=错误: 未知运算符 outStr=
+
+--- 等号截取测试 ---
+[FAIL] 等号截取: 1+2=3 - got: errMsg=错误: 无效字符 ''outStr=
+[FAIL] 等号截取复杂: (2+3)*4=x - got: errMsg=错误: 无效字符 ''错误: 格式不正确, outStr=
+
+--- 多进制输出测试 (|前缀) ---
+[PASS] 多进制输出: |10
+[FAIL] 十六进制输入: |0xFF - got: errMsg=错误: 函数缺少括号, outStr=10 0xA 0b1010 0o12
+[PASS] 二进制输入: |0b1010
+[FAIL] 八进制输入: |0o10 - got: errMsg=错误: 函数缺少括号错误: 函数缺少括号错误: 函数缺少括号, outStr=10 0xA 0b1010 0o12
+
+--- abs() 绝对值函数测试 ---
+[PASS] abs(-5)
+[PASS] abs(5)
+[PASS] abs(-3.14)
+
+--- 对数函数测试 ---
+[PASS] log(e)≈1
+[FAIL] log2(8)=3 - got: errMsg=错误: 函数缺少括号, outStr=1.00
+[FAIL] log10(100)=2 - got: errMsg=错误: 函数缺少括号错误: 函数缺少括号, outStr=1.00
+[PASS] log_(8,2)=3
+[PASS] log_(100,10)=2
+
+--- sqrt() 平方根函数测试 ---
+[PASS] sqrt(16)=4
+[PASS] sqrt(2)≈1.414
+
+--- 三角函数 (角度制) 测试 ---
+[PASS] sin(30°)=0.5
+[PASS] cos(60°)=0.5
+[PASS] tan(45°)=1
+
+--- 三角函数 (弧度制) 测试 ---
+[PASS] sinr(π/2)≈1
+[PASS] cosr(0)=1
+[PASS] tanr(π/4)≈1
+
+--- 反三角函数测试 ---
+[PASS] asin(0.5)=30°
+[PASS] acos(0.5)=60°
+[PASS] atan(1)=45°
+[PASS] asinr(1)=π/2
+[PASS] acosr(0)=π/2
+[PASS] atanr(1)=π/4
+
+--- 自定义函数注册测试 ---
+[PASS] 注册自定义函数
+[PASS] 调用自定义函数: myfunc(5)=10
+
+--- 大数运算测试 ---
+[FAIL] 大数加法: 99...99+1 - got: errMsg=错误: 大数不支持运算符 outStr=
+[FAIL] 大数乘法: 123...90*2 - got: errMsg=错误: 大数不支持运算符 错误: 大数不支持运算符 outStr=
+[FAIL] 大数幂: 2^100 - got: errMsg=错误: 大数不支持运算符 错误: 大数不支持运算符 错误: 未知运算符 outStr=
+
+--- 无效字符与 UTF-8 测试 ---
+[PASS] UTF-8 无效字符检测
+[PASS] 特殊符号检测
+
+--- 错误处理测试 ---
+[PASS] 除零错误检测
+[PASS] 括号不匹配检测
+[PASS] 未知函数检测
+[PASS] 对数域错误检测
+
+--- 复杂表达式测试 ---
+[FAIL] 混合函数: sqrt(abs(-16))+log10(100) - got: errMsg=错误: 函数缺少括号, outStr=
+[PASS] 嵌套函数: sin(acos(0.5))
+[FAIL] 复杂括号: ((1+2)*(3+4))/(5-2) - got: errMsg=错误: 函数缺少括号错误: 格式不正确, outStr=0.87
+
+========================================
+测试结果: 31 通过, 28 失败
+失败详情:
+  - 加法: 1+2 - got: errMsg=错误: 未知运算符, outStr=
+  - 减法: 5-3 - got: errMsg=错误: 未知运算符, outStr=
+  - 乘法: 4*5 - got: errMsg=错误: 未知运算符, outStr=
+  - 除法: 10/2 - got: errMsg=错误: 未知运算符, outStr=
+  - 混合运算: 2+3*4 - got: errMsg=错误: 未知运算符, outStr=
+  - 括号: (2+3)*4 - got: errMsg=错误: 未知运算符 错误: 格式不正确, outStr=
+  - 乘方: 2^3 - got: errMsg=错误: 未知运算符, outStr=
+  - 乘方优先级: 2^3+1 - got: errMsg=错误: 未知运算符, outStr=
+  - 负指数: 2^-1 - got: errMsg=错误: 未知运算符, outStr=
+  - 嵌套括号: ((2+3)*4) - got: errMsg=错误: 格式不正确, outStr=
+  - 多层嵌套: (((1+2)*(3+4))) - got: errMsg=错误: 格式不正确错误: 格式不正确, outStr=
+  - 负数开头: -5+3 - got: errMsg=错误: 未知运算符, outStr=
+  - 括号内负数: (-5)+3 - got: errMsg=错误: 未知运算符 错误: 格式不正确, outStr=
+  - 减去负数: 5-(-3) - got: errMsg=错误: 未知运算符 错误: 格式不正确错误: 未知运算符, outStr=
+  - 小数加法: 1.5+2.5 - got: errMsg=错误: 未知运算符, outStr=
+  - 纯小数省略0: .5+.5 - got: errMsg=错误: 未知运算符, outStr=
+  - 小数乘法: 0.1*0.2 - got: errMsg=错误: 未知运算符, outStr=
+  - 等号截取: 1+2=3 - got: errMsg=错误: 无效字符 '', outStr=
+  - 等号截取复杂: (2+3)*4=x - got: errMsg=错误: 无效字符 ''错误: 格式不正确, outStr=
+  - 十六进制输入: |0xFF - got: errMsg=错误: 函数缺少括号, outStr=10 0xA 0b1010 0o12
+  - 八进制输入: |0o10 - got: errMsg=错误: 函数缺少括号错误: 函数缺少括号错误: 函数缺少括号, outStr=10 0xA 0b1010 0o12
+  - log2(8)=3 - got: errMsg=错误: 函数缺少括号, outStr=1.00
+  - log10(100)=2 - got: errMsg=错误: 函数缺少括号错误: 函数缺少括号, outStr=1.00
+  - 大数加法: 99...99+1 - got: errMsg=错误: 大数不支持运算符, outStr=
+  - 大数乘法: 123...90*2 - got: errMsg=错误: 大数不支持运算符 错误: 大数不支持运算符, outStr=
+  - 大数幂: 2^100 - got: errMsg=错误: 大数不支持运算符 错误: 大数不支持运算符 错误: 未知运算符, outStr=
+  - 混合函数: sqrt(abs(-16))+log10(100) - got: errMsg=错误: 函数缺少括号, outStr=
+  - 复杂括号: ((1+2)*(3+4))/(5-2) - got: errMsg=错误: 函数缺少括号错误: 格式不正确, outStr=0.87
+========================================
